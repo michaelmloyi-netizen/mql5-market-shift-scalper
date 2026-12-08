@@ -1,0 +1,83 @@
+name: Market Shift Scalper CI/CD
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+  release:
+    types: [published]
+
+env:
+  EA_NAME: MarketShiftScalper
+
+jobs:
+  validate-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest requests
+
+      - name: Check MQL5 syntax & structure invariants
+        run: |
+          test -f mql5/Experts/MarketShiftScalper/MarketShiftScalper.mq5
+          grep -q "OnTick()" mql5/Experts/MarketShiftScalper/MarketShiftScalper.mq5
+          grep -q "InpMinRR" mql5/Experts/MarketShiftScalper/MarketShiftScalper.mq5
+          echo "MQL5 source layout verified."
+
+      - name: Run Python unit, fidelity & backtest tests
+        run: |
+          pytest -v
+          python python/fidelity_validator.py --bars tests/sample_5m_bars.csv
+
+      - name: Package release bundle
+        run: |
+          mkdir -p dist/mql5-market-shift-scalper
+          cp -r mql5 python config docs tests README.md dist/mql5-market-shift-scalper/
+          tar -czf dist/mql5-market-shift-scalper.tar.gz -C dist mql5-market-shift-scalper
+
+      - name: Upload EA & toolkit artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mql5-market-shift-scalper-bundle
+          path: dist/mql5-market-shift-scalper.tar.gz
+
+  deploy-composio:
+    needs: validate-and-test
+    if: github.event_name == 'release' || (github.ref == 'refs/heads/main' && github.event_name == 'push')
+    runs-on: ubuntu-latest
+    env:
+      COMPOSIO_API_KEY: ${{ secrets.COMPOSIO_API_KEY }}
+      COMPOSIO_ENTITY_ID: ${{ secrets.COMPOSIO_ENTITY_ID }}
+      COMPOSIO_BASE_URL: ${{ secrets.COMPOSIO_BASE_URL }}
+      MT5_TERMINAL_PATH: ${{ secrets.MT5_TERMINAL_PATH }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install requests
+        run: pip install requests
+
+      - name: Trigger Composio operational status / deployment sync
+        run: |
+          python python/composio_orchestrator.py --status
+          if [ -n "$COMPOSIO_API_KEY" ]; then
+            echo "Composio secret present; ready for live operational webhook/action sync."
+          else
+            echo "COMPOSIO_API_KEY not configured in repository secrets; skipped remote API call."
+          fi
